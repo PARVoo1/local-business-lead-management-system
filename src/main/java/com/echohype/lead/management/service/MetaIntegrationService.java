@@ -29,11 +29,12 @@ public class MetaIntegrationService {
     @Value("${meta.redirect.uri}")
     private String redirectUri;
 
-    public void processMetaCode(String code, String username) {
+    public void processMetaCode(String code, String wabaId, String phoneNumberId, String username) {
         try {
+            // Note: Omit redirect_uri for JS SDK (FB.login) Embedded Signup codes
             String tokenUrl = String.format(
-                    "https://graph.facebook.com/v19.0/oauth/access_token?client_id=%s&redirect_uri=%s&client_secret=%s&code=%s",
-                    appId, redirectUri, appSecret, code
+                    "https://graph.facebook.com/v22.0/oauth/access_token?client_id=%s&client_secret=%s&code=%s",
+                    appId, appSecret, code
             );
 
             ResponseEntity<String> tokenResponse = restTemplate.getForEntity(tokenUrl, String.class);
@@ -53,9 +54,19 @@ public class MetaIntegrationService {
                 user.setInstagramId(instagramId);
             }
 
-            String whatsappPhoneId = fetchWhatsappPhoneNumberId(metaAccessToken);
-            if (whatsappPhoneId != null) {
-                user.setWhatsappNumberId(whatsappPhoneId);
+            // Use exact phoneNumberId from Embedded Signup if available; otherwise fallback
+            if (phoneNumberId != null && !phoneNumberId.isBlank()) {
+                user.setWhatsappNumberId(phoneNumberId);
+            } else {
+                String whatsappPhoneId = fetchWhatsappPhoneNumberId(metaAccessToken);
+                if (whatsappPhoneId != null) {
+                    user.setWhatsappNumberId(whatsappPhoneId);
+                }
+            }
+
+            // Subscribe your CRM app to the client's WABA so Meta forwards webhooks
+            if (wabaId != null && !wabaId.isBlank()) {
+                subscribeToWaba(wabaId, metaAccessToken);
             }
 
             userRepository.save(user);
@@ -67,9 +78,22 @@ public class MetaIntegrationService {
         }
     }
 
+    private void subscribeToWaba(String wabaId, String accessToken) {
+        try {
+            String subscribeUrl = String.format(
+                    "https://graph.facebook.com/v22.0/%s/subscribed_apps?access_token=%s",
+                    wabaId, accessToken
+            );
+            restTemplate.postForEntity(subscribeUrl, null, String.class);
+            log.info("Subscribed CRM app to WABA: {}", wabaId);
+        } catch (Exception e) {
+            log.error("Error subscribing to WABA {}: {}", wabaId, e.getMessage());
+        }
+    }
+
     private String fetchInstagramId(String accessToken) {
         try {
-            String url = "https://graph.facebook.com/v19.0/me/accounts?fields=instagram_business_account&access_token=" + accessToken;
+            String url = "https://graph.facebook.com/v22.0/me/accounts?fields=instagram_business_account&access_token=" + accessToken;
             ResponseEntity<String> response = restTemplate.getForEntity(url, String.class);
             JsonNode dataArray = objectMapper.readTree(response.getBody()).path("data");
 
@@ -81,23 +105,25 @@ public class MetaIntegrationService {
                     }
                 }
             }
-        } catch (Exception e) { log.error("Error fetching IG ID"); }
+        } catch (Exception e) {
+            log.error("Error fetching IG ID: {}", e.getMessage());
+        }
         return null;
     }
 
     private String fetchWhatsappPhoneNumberId(String accessToken) {
         try {
-            String businessUrl = "https://graph.facebook.com/v19.0/me/businesses?access_token=" + accessToken;
+            String businessUrl = "https://graph.facebook.com/v22.0/me/businesses?access_token=" + accessToken;
             JsonNode bizData = objectMapper.readTree(restTemplate.getForEntity(businessUrl, String.class).getBody()).path("data");
 
             if (bizData.isArray() && !bizData.isEmpty()) {
                 String businessId = bizData.get(0).path("id").asText();
-                String wabaUrl = "https://graph.facebook.com/v19.0/" + businessId + "/owned_whatsapp_business_accounts?access_token=" + accessToken;
+                String wabaUrl = "https://graph.facebook.com/v22.0/" + businessId + "/owned_whatsapp_business_accounts?access_token=" + accessToken;
                 JsonNode wabaData = objectMapper.readTree(restTemplate.getForEntity(wabaUrl, String.class).getBody()).path("data");
 
                 if (wabaData.isArray() && !wabaData.isEmpty()) {
                     String wabaId = wabaData.get(0).path("id").asText();
-                    String phoneUrl = "https://graph.facebook.com/v19.0/" + wabaId + "/phone_numbers?access_token=" + accessToken;
+                    String phoneUrl = "https://graph.facebook.com/v22.0/" + wabaId + "/phone_numbers?access_token=" + accessToken;
                     JsonNode phoneData = objectMapper.readTree(restTemplate.getForEntity(phoneUrl, String.class).getBody()).path("data");
 
                     if (phoneData.isArray() && !phoneData.isEmpty()) {
@@ -105,7 +131,9 @@ public class MetaIntegrationService {
                     }
                 }
             }
-        } catch (Exception e) { log.error("Error fetching WA ID"); }
+        } catch (Exception e) {
+            log.error("Error fetching WA ID: {}", e.getMessage());
+        }
         return null;
     }
 }

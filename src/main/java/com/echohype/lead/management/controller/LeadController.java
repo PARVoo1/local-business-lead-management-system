@@ -30,40 +30,32 @@ public class LeadController {
     @Value("${meta.verify.token}")
     private String verifyToken;
 
-    @GetMapping("/{platform}/{userName}")
+    @GetMapping("/{platform}")
     public ResponseEntity<String> verifyMetaWebhook(
             @PathVariable String platform,
-            @PathVariable String userName,
             @RequestParam("hub.mode") String mode,
             @RequestParam("hub.verify_token") String token,
             @RequestParam("hub.challenge") String challenge) {
 
         if ("subscribe".equals(mode) && verifyToken.equals(token)) {
-            log.info("Successfully verified {} webhook for user {}", platform, userName);
+            log.info("Successfully verified {} webhook", platform);
             return ResponseEntity.ok(challenge);
         }
-
         log.warn("Failed webhook verification. Invalid token.");
         return ResponseEntity.status(403).build();
     }
 
-    @PostMapping("/whatsapp/")
-    public ResponseEntity<Void> whatsappLead(
-            @RequestBody WhatsAppLeadDto dto) {
+    @PostMapping("/whatsapp")
+    public ResponseEntity<Void> whatsappLead(@RequestBody WhatsAppLeadDto dto) {
         leadService.saveWhatsappLead(dto);
         return ResponseEntity.ok().build();
-
     }
 
-    @PostMapping("/instagram/{userName}")
-    public ResponseEntity<Void> instagramLead(
-            @PathVariable String userName,
-            @RequestBody InstagramLeadDto dto) {
-
+    @PostMapping("/instagram")
+    public ResponseEntity<Void> instagramLead(@RequestBody InstagramLeadDto dto) {
         leadService.saveInstagramLead(dto);
         return ResponseEntity.ok().build();
     }
-
 
     @PostMapping("/website/{userName}")
     public ResponseEntity<Void>saveLead(

@@ -22,6 +22,7 @@ public class WhatsAppLeadDto {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Change {
+        private String field;
         private Value value;
     }
 
@@ -29,9 +30,11 @@ public class WhatsAppLeadDto {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Value {
         private Metadata metadata;
-
         private List<Contact> contacts;
         private List<Message> messages;
+
+        @JsonProperty("message_echoes")
+        private List<Message> messageEchoes;
     }
 
     @Data
@@ -60,6 +63,9 @@ public class WhatsAppLeadDto {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Message {
+        private String from;
+        private String to;
+        private String type;
         private Text text;
     }
 
@@ -68,4 +74,5 @@ public class WhatsAppLeadDto {
     public static class Text {
         private String body;
     }
+
 }

@@ -86,38 +86,71 @@
             log.info("Successfully saved new lead: " + newLead.getName());
         }
         public void saveWhatsappLead(WhatsAppLeadDto dto) {
-            if(dto == null || dto.getEntry() == null || dto.getEntry().isEmpty()) {
+            if (dto == null || dto.getEntry() == null || dto.getEntry().isEmpty()) {
                 return;
             }
-            var changes = dto.getEntry().getFirst().getChanges();
 
+            var changes = dto.getEntry().getFirst().getChanges();
             if (changes == null || changes.isEmpty()) {
                 return;
             }
-            var value = changes.getFirst().getValue();
-            if (value.getMetadata() == null || value.getMetadata().getPhoneNumberId() == null) {
+
+            var change = changes.getFirst();
+            var value = change.getValue();
+            if (value == null || value.getMetadata() == null || value.getMetadata().getPhoneNumberId() == null) {
                 return;
             }
 
             String receivingPhoneNumberId = value.getMetadata().getPhoneNumberId();
-
-
             User businessOwner = userRepository.findByWhatsappNumberId(receivingPhoneNumberId);
             if (businessOwner == null) {
                 log.error("Form rejected: Business owner with WA ID '{}' not found.", receivingPhoneNumberId);
                 return;
             }
 
-            if (value.getMessages() == null || value.getContacts() == null) {
-                log.error("Form rejected: Missing mandatory Contacts.");
-                return;
+            String field = change.getField();
+
+            // 1. Incoming customer message
+            if ("messages".equals(field)) {
+                if (value.getMessages() == null || value.getMessages().isEmpty()
+                        || value.getContacts() == null || value.getContacts().isEmpty()) {
+                    return; // Ignore delivery/read status updates
+                }
+
+                var msg = value.getMessages().getFirst();
+                String messageBody = (msg.getText() != null && msg.getText().getBody() != null)
+                        ? msg.getText().getBody()
+                        : "[" + msg.getType() + " message]";
+
+                String clientName = value.getContacts().getFirst().getProfile().getName();
+                String clientPhone = value.getContacts().getFirst().getWa_id();
+
+                processSocialLead(businessOwner, "WA " + clientPhone, clientName, "WhatsApp DM", messageBody);
             }
+            // 2. Coexistence: Business owner replied manually from WhatsApp Business App
+            else if ("smb_message_echoes".equals(field)) {
+                if (value.getMessageEchoes() == null || value.getMessageEchoes().isEmpty()) {
+                    return;
+                }
 
-            String clientName = value.getContacts().getFirst().getProfile().getName();
-            String clientPhone = value.getContacts().getFirst().getWa_id();
-            String message = value.getMessages().getFirst().getText().getBody();
+                var echo = value.getMessageEchoes().getFirst();
+                String customerPhone = echo.getTo();
+                String replyBody = (echo.getText() != null && echo.getText().getBody() != null)
+                        ? echo.getText().getBody()
+                        : "[" + echo.getType() + " sent]";
 
-            processSocialLead(businessOwner, "WA " + clientPhone, clientName, "WhatsApp DM", message);
+                appendOutboundReply(businessOwner, "WA " + customerPhone, replyBody);
+            }
+        }
+
+        private void appendOutboundReply(User businessOwner, String platformId, String replyBody) {
+            LocalDateTime twoMonthsAgo = LocalDateTime.now().minusMonths(2);
+            leadRepository.findFirstByPhoneNumberAndUserAndCreatedAtAfterOrderByCreatedAtDesc(platformId, businessOwner, twoMonthsAgo)
+                    .ifPresent(lead -> {
+                        lead.setBiggestChallenge(lead.getBiggestChallenge() + "\n[You]: " + replyBody);
+                        leadRepository.save(lead);
+                        log.info("Appended Coexistence phone reply to lead ID: {}", lead.getId());
+                    });
         }
 
         public void saveInstagramLead(InstagramLeadDto dto) {

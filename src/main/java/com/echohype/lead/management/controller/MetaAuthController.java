@@ -18,10 +18,10 @@ public class MetaAuthController {
     @PostMapping("/connect")
     public ResponseEntity<String> connectMeta(@RequestBody Map<String, String> payload, Principal principal) {
         String code = payload.get("code");
-        String loggedInUsername = principal.getName();
+        String wabaId = payload.get("wabaId");
+        String phoneNumberId = payload.get("phoneNumberId");
 
-        metaIntegrationService.processMetaCode(code, loggedInUsername);
-
+        metaIntegrationService.processMetaCode(code, wabaId, phoneNumberId, principal.getName());
         return ResponseEntity.ok("Meta successfully connected to your account!");
     }
 }
