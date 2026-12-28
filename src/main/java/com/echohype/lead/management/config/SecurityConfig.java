@@ -57,6 +57,7 @@ public class SecurityConfig {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOriginPatterns(List.of(
                 "https://*.vercel.app",
+                "https://app.vedrio.com",
                 "https://echo-hype-media-dashboard.vercel.app",
                 "https://demo.parvkhandelwal.me",
                 "http://localhost:3000",
