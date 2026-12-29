@@ -1,6 +1,7 @@
 package com.echohype.lead.management.config;
 
 import com.echohype.lead.management.filter.JwtFilter;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -31,14 +32,18 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers("/api/auth").permitAll()
-                        .requestMatchers("/api/generate-hash").permitAll()
+                        .requestMatchers("/api/auth", "/api/auth/**").permitAll()
+                        .requestMatchers("/api/register").permitAll()
                         .requestMatchers("/api/leads/website/**").permitAll()
                         .requestMatchers("/api/leads/whatsapp/**").permitAll()
                         .requestMatchers("/api/leads/instagram/**").permitAll()
                         .requestMatchers("/error").permitAll()
                         .requestMatchers("/api/health-check/**").permitAll()
                         .anyRequest().authenticated()
+                )
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint((request, response, authException) ->
+                                response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized"))
                 )
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS)

@@ -1,6 +1,7 @@
 package com.echohype.lead.management.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 import java.util.List;
@@ -42,6 +43,11 @@ public class InstagramLeadDto {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Message {
+        private String mid;
+
+        @JsonProperty("is_echo")
+        private Boolean isEcho;
+
         private String text;
     }
 }

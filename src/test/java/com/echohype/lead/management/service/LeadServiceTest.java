@@ -1,10 +1,17 @@
 package com.echohype.lead.management.service;
 
+import com.echohype.lead.management.dto.InstagramLeadDto;
 import com.echohype.lead.management.dto.WebsiteLeadDto;
+import com.echohype.lead.management.dto.WhatsAppLeadDto;
+import com.echohype.lead.management.entity.Channel;
 import com.echohype.lead.management.entity.Lead;
+import com.echohype.lead.management.entity.Message;
+import com.echohype.lead.management.entity.MessageDirection;
+import com.echohype.lead.management.entity.SenderType;
 import com.echohype.lead.management.entity.Status;
 import com.echohype.lead.management.entity.User;
 import com.echohype.lead.management.repository.LeadRepository;
+import com.echohype.lead.management.repository.MessageRepository;
 import com.echohype.lead.management.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -13,8 +20,13 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -26,12 +38,14 @@ class LeadServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private MessageRepository messageRepository;
+
     @InjectMocks
     private LeadService leadService;
 
     @Test
-    void validPayload() {
-
+    void validPayload_normalizesUsernameAndSetsWebsiteChannel() {
         WebsiteLeadDto dto = new WebsiteLeadDto();
         dto.setName("Rahul Sharma");
         dto.setEmail("rahul@gmail.com");
@@ -43,8 +57,7 @@ class LeadServiceTest {
         mockUser.setUsername("rahul_stores");
         when(userRepository.findByUsername("rahul_stores")).thenReturn(mockUser);
 
-
-        leadService.saveLead(dto, "rahul_stores");
+        leadService.saveLead(dto, "  Rahul_Stores ");
 
         ArgumentCaptor<Lead> captor = ArgumentCaptor.forClass(Lead.class);
         verify(leadRepository, times(1)).save(captor.capture());
@@ -56,8 +69,8 @@ class LeadServiceTest {
         assertThat(savedLead.getBusinessName()).isEqualTo("Rahul Stores");
         assertThat(savedLead.getBiggestChallenge()).isEqualTo("Not getting leads from Instagram");
         assertThat(savedLead.getStatus()).isEqualTo(Status.NEW);
-
-
+        assertThat(savedLead.getChannel()).isEqualTo(Channel.WEBSITE);
+        assertThat(savedLead.getAiPaused()).isFalse();
         assertThat(savedLead.getUser().getUsername()).isEqualTo("rahul_stores");
     }
 
@@ -87,5 +100,191 @@ class LeadServiceTest {
         leadService.saveLead(dto, "wrong_user_typo");
 
         verify(leadRepository, never()).save(any());
+    }
+
+    @Test
+    void whatsappWebhook_deduplicatesAndProcessesMultipleMessages() {
+        User owner = new User();
+        owner.setUsername("bizowner");
+        owner.setWhatsappNumberId("pn-123");
+
+        Lead savedLead = new Lead();
+        savedLead.setId(42L);
+        savedLead.setUser(owner);
+        savedLead.setChannel(Channel.WHATSAPP);
+        savedLead.setExternalContactId("919876543210");
+
+        when(userRepository.findByWhatsappNumberId("pn-123")).thenReturn(owner);
+        when(messageRepository.existsByExternalMessageId("wamid.dup")).thenReturn(true);
+        when(messageRepository.existsByExternalMessageId("wamid.new1")).thenReturn(false);
+        when(leadRepository.findFirstByUserAndChannelAndExternalContactIdAndCreatedAtAfterOrderByCreatedAtDesc(
+                eq(owner), eq(Channel.WHATSAPP), eq("919876543210"), any(LocalDateTime.class)))
+                .thenReturn(Optional.empty());
+        when(leadRepository.save(any(Lead.class))).thenReturn(savedLead);
+
+        WhatsAppLeadDto.Message dupMsg = waMessage("wamid.dup", "919876543210", null, "Duplicate");
+        WhatsAppLeadDto.Message newMsg = waMessage("wamid.new1", "919876543210", null, "Hello CRM");
+        WhatsAppLeadDto.Message inBatchDup = waMessage("wamid.new1", "919876543210", null, "Hello CRM again");
+
+        WhatsAppLeadDto dto = buildWaDto("pn-123", "messages", "919876543210", "Priya",
+                List.of(dupMsg, newMsg, inBatchDup), null);
+
+        leadService.saveWhatsappLead(dto);
+
+        ArgumentCaptor<Message> msgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(messageRepository, times(1)).save(msgCaptor.capture());
+        Message savedMsg = msgCaptor.getValue();
+        assertThat(savedMsg.getExternalMessageId()).isEqualTo("wamid.new1");
+        assertThat(savedMsg.getContent()).isEqualTo("Hello CRM");
+        assertThat(savedMsg.getDirection()).isEqualTo(MessageDirection.INBOUND);
+        assertThat(savedMsg.getSenderType()).isEqualTo(SenderType.CUSTOMER);
+    }
+
+    @Test
+    void whatsappEcho_savesOutboundPhoneAppEcho() {
+        User owner = new User();
+        owner.setUsername("bizowner");
+        owner.setWhatsappNumberId("pn-123");
+
+        Lead existing = new Lead();
+        existing.setId(55L);
+        existing.setUser(owner);
+        existing.setChannel(Channel.WHATSAPP);
+        existing.setExternalContactId("919876543210");
+
+        when(userRepository.findByWhatsappNumberId("pn-123")).thenReturn(owner);
+        when(messageRepository.existsByExternalMessageId("wamid.echo1")).thenReturn(false);
+        when(leadRepository.findFirstByUserAndChannelAndExternalContactIdAndCreatedAtAfterOrderByCreatedAtDesc(
+                eq(owner), eq(Channel.WHATSAPP), eq("919876543210"), any(LocalDateTime.class)))
+                .thenReturn(Optional.of(existing));
+
+        WhatsAppLeadDto.Message echo = waMessage("wamid.echo1", null, "919876543210", "Calling you shortly");
+        WhatsAppLeadDto dto = buildWaDto("pn-123", "smb_message_echoes", null, null, null, List.of(echo));
+
+        leadService.saveWhatsappLead(dto);
+
+        ArgumentCaptor<Message> msgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(messageRepository, times(1)).save(msgCaptor.capture());
+        Message savedMsg = msgCaptor.getValue();
+        assertThat(savedMsg.getDirection()).isEqualTo(MessageDirection.OUTBOUND);
+        assertThat(savedMsg.getSenderType()).isEqualTo(SenderType.PHONE_APP_ECHO);
+        assertThat(savedMsg.getExternalMessageId()).isEqualTo("wamid.echo1");
+        assertThat(savedMsg.getContent()).isEqualTo("Calling you shortly");
+        assertThat(existing.getLastMessageAt()).isNotNull();
+    }
+
+    @Test
+    void instagramWebhook_inboundAndEchoAndDeduplication() {
+        User owner = new User();
+        owner.setUsername("igbiz");
+        owner.setInstagramId("ig-owner-1");
+
+        Lead existingLead = new Lead();
+        existingLead.setId(99L);
+        existingLead.setUser(owner);
+        existingLead.setChannel(Channel.INSTAGRAM);
+        existingLead.setExternalContactId("ig-cust-1");
+
+        when(userRepository.findByInstagramId("ig-owner-1")).thenReturn(owner);
+        when(messageRepository.existsByExternalMessageId("mid.inbound")).thenReturn(false);
+        when(messageRepository.existsByExternalMessageId("mid.dup")).thenReturn(true);
+        when(messageRepository.existsByExternalMessageId("mid.echo")).thenReturn(false);
+        when(leadRepository.findFirstByUserAndChannelAndExternalContactIdAndCreatedAtAfterOrderByCreatedAtDesc(
+                eq(owner), eq(Channel.INSTAGRAM), eq("ig-cust-1"), any(LocalDateTime.class)))
+                .thenReturn(Optional.of(existingLead));
+        when(leadRepository.save(any(Lead.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        InstagramLeadDto.Messaging inbound = igMessaging("ig-cust-1", "ig-owner-1", "mid.inbound", false, "Price?");
+        InstagramLeadDto.Messaging duplicate = igMessaging("ig-cust-1", "ig-owner-1", "mid.dup", false, "Old dup");
+        InstagramLeadDto.Messaging echo = igMessaging("ig-owner-1", "ig-cust-1", "mid.echo", true, "Sent DM from app");
+
+        InstagramLeadDto.Entry entry = new InstagramLeadDto.Entry();
+        entry.setId("ig-owner-1");
+        entry.setMessaging(List.of(inbound, duplicate, echo));
+
+        InstagramLeadDto dto = new InstagramLeadDto();
+        dto.setObject("instagram");
+        dto.setEntry(List.of(entry));
+
+        leadService.saveInstagramLead(dto);
+
+        ArgumentCaptor<Message> msgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(messageRepository, times(2)).save(msgCaptor.capture());
+
+        List<Message> saved = msgCaptor.getAllValues();
+        assertThat(saved.get(0).getExternalMessageId()).isEqualTo("mid.inbound");
+        assertThat(saved.get(0).getDirection()).isEqualTo(MessageDirection.INBOUND);
+        assertThat(saved.get(0).getSenderType()).isEqualTo(SenderType.CUSTOMER);
+
+        assertThat(saved.get(1).getExternalMessageId()).isEqualTo("mid.echo");
+        assertThat(saved.get(1).getDirection()).isEqualTo(MessageDirection.OUTBOUND);
+        assertThat(saved.get(1).getSenderType()).isEqualTo(SenderType.PHONE_APP_ECHO);
+    }
+
+    private WhatsAppLeadDto.Message waMessage(String id, String from, String to, String body) {
+        WhatsAppLeadDto.Text text = new WhatsAppLeadDto.Text();
+        text.setBody(body);
+        WhatsAppLeadDto.Message msg = new WhatsAppLeadDto.Message();
+        msg.setId(id);
+        msg.setFrom(from);
+        msg.setTo(to);
+        msg.setType("text");
+        msg.setText(text);
+        return msg;
+    }
+
+    private WhatsAppLeadDto buildWaDto(
+            String phoneNumberId,
+            String field,
+            String waId,
+            String profileName,
+            List<WhatsAppLeadDto.Message> messages,
+            List<WhatsAppLeadDto.Message> echoes) {
+        WhatsAppLeadDto.Metadata metadata = new WhatsAppLeadDto.Metadata();
+        metadata.setPhoneNumberId(phoneNumberId);
+
+        WhatsAppLeadDto.Value value = new WhatsAppLeadDto.Value();
+        value.setMetadata(metadata);
+        value.setMessages(messages);
+        value.setMessageEchoes(echoes);
+        if (waId != null) {
+            WhatsAppLeadDto.Profile profile = new WhatsAppLeadDto.Profile();
+            profile.setName(profileName);
+            WhatsAppLeadDto.Contact contact = new WhatsAppLeadDto.Contact();
+            contact.setWa_id(waId);
+            contact.setProfile(profile);
+            value.setContacts(List.of(contact));
+        }
+
+        WhatsAppLeadDto.Change change = new WhatsAppLeadDto.Change();
+        change.setField(field);
+        change.setValue(value);
+
+        WhatsAppLeadDto.Entry entry = new WhatsAppLeadDto.Entry();
+        entry.setChanges(List.of(change));
+
+        WhatsAppLeadDto dto = new WhatsAppLeadDto();
+        dto.setObject("whatsapp_business_account");
+        dto.setEntry(List.of(entry));
+        return dto;
+    }
+
+    private InstagramLeadDto.Messaging igMessaging(String senderId, String recipientId, String mid, Boolean isEcho, String text) {
+        InstagramLeadDto.Sender sender = new InstagramLeadDto.Sender();
+        sender.setId(senderId);
+
+        InstagramLeadDto.Recipient recipient = new InstagramLeadDto.Recipient();
+        recipient.setId(recipientId);
+
+        InstagramLeadDto.Message message = new InstagramLeadDto.Message();
+        message.setMid(mid);
+        message.setIsEcho(isEcho);
+        message.setText(text);
+
+        InstagramLeadDto.Messaging messaging = new InstagramLeadDto.Messaging();
+        messaging.setSender(sender);
+        messaging.setRecipient(recipient);
+        messaging.setMessage(message);
+        return messaging;
     }
 }

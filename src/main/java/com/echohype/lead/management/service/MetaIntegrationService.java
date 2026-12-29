@@ -7,9 +7,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.util.UriComponentsBuilder;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -17,8 +21,8 @@ import org.springframework.web.client.RestTemplate;
 public class MetaIntegrationService {
 
     private final UserRepository userRepository;
-    private final RestTemplate restTemplate = new RestTemplate();
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final RestClient restClient;
+    private final ObjectMapper objectMapper;
 
     @Value("${meta.app.id}")
     private String appId;
@@ -29,62 +33,160 @@ public class MetaIntegrationService {
     @Value("${meta.redirect.uri}")
     private String redirectUri;
 
-    public void processMetaCode(String code, String wabaId, String phoneNumberId, String username) {
+    @Value("${meta.api.version:v27.0}")
+    private String apiVersion;
+
+    public Map<String, Object> connectWhatsApp(String code, String wabaId, String phoneNumberId, String username) {
+        if (code == null || code.isBlank()) {
+            throw new IllegalArgumentException("Authorization code is required");
+        }
+        User user = userRepository.findByUsername(username);
+        if (user == null) {
+            throw new IllegalArgumentException("User not found");
+        }
+
         try {
-            // Note: Omit redirect_uri for JS SDK (FB.login) Embedded Signup codes
-            String tokenUrl = String.format(
-                    "https://graph.facebook.com/v22.0/oauth/access_token?client_id=%s&client_secret=%s&code=%s",
-                    appId, appSecret, code
-            );
+            // Omit redirect_uri for Embedded Signup v4/v5 JS SDK codes
+            String tokenUrl = UriComponentsBuilder
+                    .fromUriString("https://graph.facebook.com/{version}/oauth/access_token")
+                    .queryParam("client_id", appId)
+                    .queryParam("client_secret", appSecret)
+                    .queryParam("code", code)
+                    .buildAndExpand(apiVersion)
+                    .toUriString();
 
-            ResponseEntity<String> tokenResponse = restTemplate.getForEntity(tokenUrl, String.class);
-            JsonNode tokenRoot = objectMapper.readTree(tokenResponse.getBody());
-            String metaAccessToken = tokenRoot.path("access_token").asText();
+            String tokenBody = restClient.get()
+                    .uri(tokenUrl)
+                    .retrieve()
+                    .body(String.class);
 
-            User user = userRepository.findByUsername(username);
-            if (user == null) {
-                log.error("User not found: {}", username);
-                return;
+            JsonNode tokenRoot = objectMapper.readTree(tokenBody);
+            String accessToken = tokenRoot.path("access_token").asText();
+            if (accessToken == null || accessToken.isBlank()) {
+                throw new IllegalStateException("Meta did not return a WhatsApp access token");
             }
 
-            user.setMetaAccessToken(metaAccessToken);
+            user.setWhatsappAccessToken(accessToken);
 
-            String instagramId = fetchInstagramId(metaAccessToken);
-            if (instagramId != null) {
-                user.setInstagramId(instagramId);
-            }
+            String resolvedWabaId = (wabaId != null && !wabaId.isBlank()) ? wabaId.trim() : null;
+            String resolvedPhoneNumberId = (phoneNumberId != null && !phoneNumberId.isBlank())
+                    ? phoneNumberId.trim()
+                    : null;
 
-            // Use exact phoneNumberId from Embedded Signup if available; otherwise fallback
-            if (phoneNumberId != null && !phoneNumberId.isBlank()) {
-                user.setWhatsappNumberId(phoneNumberId);
-            } else {
-                String whatsappPhoneId = fetchWhatsappPhoneNumberId(metaAccessToken);
-                if (whatsappPhoneId != null) {
-                    user.setWhatsappNumberId(whatsappPhoneId);
+            if (resolvedWabaId == null || resolvedPhoneNumberId == null) {
+                WhatsAppIds discovered = fetchWhatsappIds(accessToken);
+                if (resolvedWabaId == null) {
+                    resolvedWabaId = discovered.wabaId();
+                }
+                if (resolvedPhoneNumberId == null) {
+                    resolvedPhoneNumberId = discovered.phoneNumberId();
                 }
             }
 
-            // Subscribe your CRM app to the client's WABA so Meta forwards webhooks
-            if (wabaId != null && !wabaId.isBlank()) {
-                subscribeToWaba(wabaId, metaAccessToken);
+            if (resolvedWabaId != null) {
+                user.setWhatsappWabaId(resolvedWabaId);
+                subscribeToWaba(resolvedWabaId, accessToken);
+            }
+            if (resolvedPhoneNumberId != null) {
+                user.setWhatsappNumberId(resolvedPhoneNumberId);
             }
 
             userRepository.save(user);
-            log.info("Successfully linked Meta accounts for user: {}", username);
-
+            log.info("Successfully connected WhatsApp for user: {}", username);
+            return buildStatusResponse(user);
+        } catch (IllegalArgumentException e) {
+            throw e;
         } catch (Exception e) {
-            log.error("Failed to process Meta connection: {}", e.getMessage());
-            throw new RuntimeException("Meta API connection failed");
+            log.error("Failed to connect WhatsApp for user {}: {}", username, e.getMessage());
+            throw new RuntimeException("WhatsApp Meta API connection failed");
         }
+    }
+
+    public Map<String, Object> connectInstagram(String code, String requestRedirectUri, String username) {
+        if (code == null || code.isBlank()) {
+            throw new IllegalArgumentException("Authorization code is required");
+        }
+        User user = userRepository.findByUsername(username);
+        if (user == null) {
+            throw new IllegalArgumentException("User not found");
+        }
+
+        String effectiveRedirectUri = (requestRedirectUri != null && !requestRedirectUri.isBlank())
+                ? requestRedirectUri.trim()
+                : redirectUri;
+
+        try {
+            // Instagram API with Unified Login requires redirect_uri
+            String tokenUrl = UriComponentsBuilder
+                    .fromUriString("https://graph.facebook.com/{version}/oauth/access_token")
+                    .queryParam("client_id", appId)
+                    .queryParam("client_secret", appSecret)
+                    .queryParam("redirect_uri", effectiveRedirectUri)
+                    .queryParam("code", code)
+                    .buildAndExpand(apiVersion)
+                    .toUriString();
+
+            String tokenBody = restClient.get()
+                    .uri(tokenUrl)
+                    .retrieve()
+                    .body(String.class);
+
+            JsonNode tokenRoot = objectMapper.readTree(tokenBody);
+            String accessToken = tokenRoot.path("access_token").asText();
+            if (accessToken == null || accessToken.isBlank()) {
+                throw new IllegalStateException("Meta did not return an Instagram access token");
+            }
+
+            user.setInstagramAccessToken(accessToken);
+
+            String instagramId = fetchInstagramId(accessToken);
+            if (instagramId != null && !instagramId.isBlank()) {
+                user.setInstagramId(instagramId);
+            }
+
+            userRepository.save(user);
+            log.info("Successfully connected Instagram for user: {}", username);
+            return buildStatusResponse(user);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("Failed to connect Instagram for user {}: {}", username, e.getMessage());
+            throw new RuntimeException("Instagram Meta API connection failed");
+        }
+    }
+
+    public Map<String, Object> getMetaStatus(String username) {
+        User user = userRepository.findByUsername(username);
+        if (user == null) {
+            throw new IllegalArgumentException("User not found");
+        }
+        return buildStatusResponse(user);
+    }
+
+    private Map<String, Object> buildStatusResponse(User user) {
+        boolean whatsappConnected = hasText(user.getWhatsappAccessToken()) && hasText(user.getWhatsappNumberId());
+        boolean instagramConnected = hasText(user.getInstagramAccessToken()) && hasText(user.getInstagramId());
+
+        Map<String, Object> status = new LinkedHashMap<>();
+        status.put("whatsappConnected", whatsappConnected);
+        status.put("instagramConnected", instagramConnected);
+        status.put("whatsappWabaId", user.getWhatsappWabaId());
+        status.put("whatsappNumberId", user.getWhatsappNumberId());
+        status.put("instagramId", user.getInstagramId());
+        return status;
     }
 
     private void subscribeToWaba(String wabaId, String accessToken) {
         try {
-            String subscribeUrl = String.format(
-                    "https://graph.facebook.com/v22.0/%s/subscribed_apps?access_token=%s",
-                    wabaId, accessToken
-            );
-            restTemplate.postForEntity(subscribeUrl, null, String.class);
+            String subscribeUrl = UriComponentsBuilder
+                    .fromUriString("https://graph.facebook.com/{version}/{wabaId}/subscribed_apps")
+                    .buildAndExpand(apiVersion, wabaId)
+                    .toUriString();
+            restClient.post()
+                    .uri(subscribeUrl)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                    .retrieve()
+                    .toBodilessEntity();
             log.info("Subscribed CRM app to WABA: {}", wabaId);
         } catch (Exception e) {
             log.error("Error subscribing to WABA {}: {}", wabaId, e.getMessage());
@@ -93,9 +195,17 @@ public class MetaIntegrationService {
 
     private String fetchInstagramId(String accessToken) {
         try {
-            String url = "https://graph.facebook.com/v22.0/me/accounts?fields=instagram_business_account&access_token=" + accessToken;
-            ResponseEntity<String> response = restTemplate.getForEntity(url, String.class);
-            JsonNode dataArray = objectMapper.readTree(response.getBody()).path("data");
+            String url = UriComponentsBuilder
+                    .fromUriString("https://graph.facebook.com/{version}/me/accounts")
+                    .queryParam("fields", "instagram_business_account")
+                    .buildAndExpand(apiVersion)
+                    .toUriString();
+            String body = restClient.get()
+                    .uri(url)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                    .retrieve()
+                    .body(String.class);
+            JsonNode dataArray = objectMapper.readTree(body).path("data");
 
             if (dataArray.isArray()) {
                 for (JsonNode page : dataArray) {
@@ -111,29 +221,60 @@ public class MetaIntegrationService {
         return null;
     }
 
-    private String fetchWhatsappPhoneNumberId(String accessToken) {
+    private WhatsAppIds fetchWhatsappIds(String accessToken) {
         try {
-            String businessUrl = "https://graph.facebook.com/v22.0/me/businesses?access_token=" + accessToken;
-            JsonNode bizData = objectMapper.readTree(restTemplate.getForEntity(businessUrl, String.class).getBody()).path("data");
+            String businessUrl = UriComponentsBuilder
+                    .fromUriString("https://graph.facebook.com/{version}/me/businesses")
+                    .buildAndExpand(apiVersion)
+                    .toUriString();
+            String bizBody = restClient.get()
+                    .uri(businessUrl)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                    .retrieve()
+                    .body(String.class);
+            JsonNode bizData = objectMapper.readTree(bizBody).path("data");
 
             if (bizData.isArray() && !bizData.isEmpty()) {
                 String businessId = bizData.get(0).path("id").asText();
-                String wabaUrl = "https://graph.facebook.com/v22.0/" + businessId + "/owned_whatsapp_business_accounts?access_token=" + accessToken;
-                JsonNode wabaData = objectMapper.readTree(restTemplate.getForEntity(wabaUrl, String.class).getBody()).path("data");
+                String wabaUrl = UriComponentsBuilder
+                        .fromUriString("https://graph.facebook.com/{version}/{businessId}/owned_whatsapp_business_accounts")
+                        .buildAndExpand(apiVersion, businessId)
+                        .toUriString();
+                String wabaBody = restClient.get()
+                        .uri(wabaUrl)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                        .retrieve()
+                        .body(String.class);
+                JsonNode wabaData = objectMapper.readTree(wabaBody).path("data");
 
                 if (wabaData.isArray() && !wabaData.isEmpty()) {
                     String wabaId = wabaData.get(0).path("id").asText();
-                    String phoneUrl = "https://graph.facebook.com/v22.0/" + wabaId + "/phone_numbers?access_token=" + accessToken;
-                    JsonNode phoneData = objectMapper.readTree(restTemplate.getForEntity(phoneUrl, String.class).getBody()).path("data");
+                    String phoneUrl = UriComponentsBuilder
+                            .fromUriString("https://graph.facebook.com/{version}/{wabaId}/phone_numbers")
+                            .buildAndExpand(apiVersion, wabaId)
+                            .toUriString();
+                    String phoneBody = restClient.get()
+                            .uri(phoneUrl)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                            .retrieve()
+                            .body(String.class);
+                    JsonNode phoneData = objectMapper.readTree(phoneBody).path("data");
 
-                    if (phoneData.isArray() && !phoneData.isEmpty()) {
-                        return phoneData.get(0).path("id").asText();
-                    }
+                    String phoneNumberId = (phoneData.isArray() && !phoneData.isEmpty())
+                            ? phoneData.get(0).path("id").asText()
+                            : null;
+                    return new WhatsAppIds(wabaId, phoneNumberId);
                 }
             }
         } catch (Exception e) {
-            log.error("Error fetching WA ID: {}", e.getMessage());
+            log.error("Error fetching WA IDs: {}", e.getMessage());
         }
-        return null;
+        return new WhatsAppIds(null, null);
     }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private record WhatsAppIds(String wabaId, String phoneNumberId) {}
 }

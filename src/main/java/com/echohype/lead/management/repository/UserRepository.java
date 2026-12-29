@@ -8,6 +8,9 @@ import org.springframework.stereotype.Repository;
 public interface UserRepository extends JpaRepository<User, Long> {
 
     User findByUsername(String username);
+    User findByEmail(String email);
+    User findByUsernameOrEmail(String username, String email);
+    User findByGoogleSub(String googleSub);
     User findByWhatsappNumberId(String whatsappNumberId);
     User findByInstagramId(String instagramId);
 

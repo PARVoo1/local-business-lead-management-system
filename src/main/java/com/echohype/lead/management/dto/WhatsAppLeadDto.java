@@ -63,6 +63,7 @@ public class WhatsAppLeadDto {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Message {
+        private String id;
         private String from;
         private String to;
         private String type;
