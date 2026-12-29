@@ -3,9 +3,11 @@ package com.echohype.lead.management.controller;
 import com.echohype.lead.management.dto.UserDto;
 import com.echohype.lead.management.service.UserService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -13,10 +15,10 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api")
 @RequiredArgsConstructor
+@Slf4j
 public class AuthController {
 
     private final UserService userService;
-    private final BCryptPasswordEncoder passwordEncoder;
 
     @GetMapping("/health-check")
     public ResponseEntity<String> ping() {
@@ -24,19 +26,36 @@ public class AuthController {
     }
 
     @PostMapping("/auth")
-    public ResponseEntity<Map<String, String>> auth(@RequestBody UserDto userDto) {
+    public ResponseEntity<Map<String,String>> auth(@RequestBody UserDto userDto) {
         try {
             String jwt = userService.userLogin(userDto);
             return ResponseEntity.ok(Map.of("token", jwt));
         } catch (BadCredentialsException e) {
-            return ResponseEntity.status(401).body(Map.of("error", e.getMessage()));
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            return ResponseEntity.status(500).body(Map.of("error", "Server Database Error: " + e.getMessage()));
+            log.error("Login error", e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("error", "Unable to sign in right now. Please try again."));
         }
     }
 
-    @GetMapping("/generate-hash")
-    public String generateHash(@RequestParam String password) {
-        return passwordEncoder.encode(password);
+    @PostMapping("/register")
+    public ResponseEntity<Map<String,String>> register(@RequestBody UserDto userDto) {
+        try {
+            String jwt = userService.userSignUp(userDto);
+            return ResponseEntity.status(HttpStatus.CREATED)
+                    .body(Map.of("token", jwt, "message", "User registered successfully"));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", e.getMessage()));
+        } catch (IllegalStateException | DataIntegrityViolationException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", "Username is already taken"));
+        } catch (Exception e) {
+            log.error("Registration error", e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("error", "Unable to create account right now. Please try again."));
+        }
     }
 }
