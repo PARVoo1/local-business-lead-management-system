@@ -12,7 +12,6 @@ import com.echohype.lead.management.exception.MetaApiException;
 import com.echohype.lead.management.service.LeadService;
 import com.echohype.lead.management.service.MessagingService;
 import com.echohype.lead.management.utils.MetaWebhookSignatureVerifier;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -70,11 +69,10 @@ public class LeadController {
         try {
             WhatsAppLeadDto dto = objectMapper.readValue(rawPayload, WhatsAppLeadDto.class);
             leadService.saveWhatsappLead(dto);
-            return ResponseEntity.ok().build();
-        } catch (JsonProcessingException e) {
-            log.warn("Malformed WhatsApp webhook payload: {}", e.getMessage());
-            return ResponseEntity.badRequest().build();
+        } catch (Exception e) {
+            log.error("Failed processing WhatsApp webhook payload: {}", e.getMessage(), e);
         }
+        return ResponseEntity.ok().build();
     }
 
     @PostMapping("/instagram")
@@ -88,11 +86,10 @@ public class LeadController {
         try {
             InstagramLeadDto dto = objectMapper.readValue(rawPayload, InstagramLeadDto.class);
             leadService.saveInstagramLead(dto);
-            return ResponseEntity.ok().build();
-        } catch (JsonProcessingException e) {
-            log.warn("Malformed Instagram webhook payload: {}", e.getMessage());
-            return ResponseEntity.badRequest().build();
+        } catch (Exception e) {
+            log.error("Failed processing Instagram webhook payload: {}", e.getMessage(), e);
         }
+        return ResponseEntity.ok().build();
     }
 
     @PostMapping("/website/{userName}")
@@ -136,20 +133,24 @@ public class LeadController {
 
     }
     @PatchMapping("/{id}/status")
-    public ResponseEntity<Void>updateLead(
+    public ResponseEntity<Void> updateLead(
             @RequestBody Map<String, String> body,
             @PathVariable Long id,
             Principal principal) {
 
-        try{
-            Status status1 =Status.valueOf(body.get("status").toUpperCase());
-            leadService.updateStatus(id,status1,principal.getName());
+        String rawStatus = (body != null) ? body.get("status") : null;
+        if (rawStatus == null || rawStatus.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        try {
+            Status status1 = Status.valueOf(rawStatus.trim().toUpperCase());
+            leadService.updateStatus(id, status1, principal.getName());
             return ResponseEntity.ok().build();
-        }catch (IllegalArgumentException e) {
-            return  ResponseEntity.badRequest().build();
-        }catch (LeadNotFoundException e) {
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().build();
+        } catch (LeadNotFoundException e) {
             return ResponseEntity.notFound().build();
-        }catch (SecurityException e) {
+        } catch (SecurityException e) {
             return ResponseEntity.status(403).build();
         }
     }

@@ -204,7 +204,10 @@ public class LeadService {
                 continue;
             }
             for (InstagramLeadDto.Messaging messaging : entry.getMessaging()) {
-                if (messaging == null || messaging.getMessage() == null || messaging.getMessage().getText() == null) {
+                if (messaging == null || messaging.getMessage() == null
+                        || messaging.getMessage().getText() == null
+                        || messaging.getMessage().getText().isBlank()) {
+                    log.debug("Skipping Instagram messaging event with missing message or blank text");
                     continue;
                 }
 
@@ -219,19 +222,22 @@ public class LeadService {
                 String externalMessageId = normalizeExternalId(msg.getMid());
 
                 if (Boolean.TRUE.equals(msg.getIsEcho())) {
-                    if (senderId == null || recipientId == null) {
+                    String businessInstagramId = (entry.getId() != null && !entry.getId().isBlank())
+                            ? entry.getId()
+                            : senderId;
+                    if (businessInstagramId == null || recipientId == null) {
                         continue;
                     }
-                    User businessOwner = userRepository.findByInstagramId(senderId);
+                    User businessOwner = userRepository.findByInstagramId(businessInstagramId);
                     if (businessOwner == null) {
-                        log.error("Could not find a registered user for Instagram Account ID: {}", senderId);
+                        log.error("Could not find a registered user for Instagram Account ID: {}", businessInstagramId);
                         continue;
                     }
                     handleOutboundEcho(businessOwner, Channel.INSTAGRAM, recipientId, messageBody, externalMessageId);
                 } else {
-                    String businessInstagramId = (recipientId != null && !recipientId.isBlank())
-                            ? recipientId
-                            : entry.getId();
+                    String businessInstagramId = (entry.getId() != null && !entry.getId().isBlank())
+                            ? entry.getId()
+                            : recipientId;
                     if (businessInstagramId == null || senderId == null) {
                         continue;
                     }
