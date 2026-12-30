@@ -294,6 +294,48 @@ public class MetaIntegrationService {
         return new WhatsAppIds(null, null);
     }
 
+    public String fetchInstagramUserDisplayName(String igsid, String accessToken) {
+        if (!hasText(igsid) || !hasText(accessToken)) {
+            return null;
+        }
+        try {
+            String url = UriComponentsBuilder
+                    .fromUriString("https://graph.facebook.com/{version}/{igsid}")
+                    .queryParam("fields", "name,username")
+                    .buildAndExpand(apiVersion, igsid.trim())
+                    .toUriString();
+            String body = restClient.get()
+                    .uri(url)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                    .retrieve()
+                    .body(String.class);
+            if (!hasText(body)) {
+                return null;
+            }
+            JsonNode root = objectMapper.readTree(body);
+            String name = root.path("name").isMissingNode() || root.path("name").isNull()
+                    ? null
+                    : root.path("name").asText();
+            String username = root.path("username").isMissingNode() || root.path("username").isNull()
+                    ? null
+                    : root.path("username").asText();
+
+            if (hasText(name) && hasText(username)) {
+                return name.trim() + " (@" + username.trim() + ")";
+            }
+            if (hasText(username)) {
+                return "@" + username.trim();
+            }
+            if (hasText(name)) {
+                return name.trim();
+            }
+            return null;
+        } catch (Exception e) {
+            log.warn("Failed to fetch Instagram display name for IGSID {}: {}", igsid, e.getMessage());
+            return null;
+        }
+    }
+
     private boolean hasText(String value) {
         return value != null && !value.isBlank();
     }

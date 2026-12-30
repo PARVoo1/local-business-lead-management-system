@@ -41,6 +41,9 @@ class LeadServiceTest {
     @Mock
     private MessageRepository messageRepository;
 
+    @Mock
+    private MetaIntegrationService metaIntegrationService;
+
     @InjectMocks
     private LeadService leadService;
 
@@ -219,6 +222,99 @@ class LeadServiceTest {
         assertThat(saved.get(1).getExternalMessageId()).isEqualTo("mid.echo");
         assertThat(saved.get(1).getDirection()).isEqualTo(MessageDirection.OUTBOUND);
         assertThat(saved.get(1).getSenderType()).isEqualTo(SenderType.PHONE_APP_ECHO);
+    }
+
+    @Test
+    void instagramWebhook_newLead_usesFetchedDisplayNameAndFallsBackWhenNull() {
+        User owner = new User();
+        owner.setUsername("igbiz");
+        owner.setInstagramId("ig-owner-1");
+        owner.setInstagramAccessToken("ig-token-1");
+
+        when(userRepository.findByInstagramId("ig-owner-1")).thenReturn(owner);
+        when(messageRepository.existsByExternalMessageId("mid.name1")).thenReturn(false);
+        when(messageRepository.existsByExternalMessageId("mid.fail1")).thenReturn(false);
+        when(leadRepository.findFirstByUserAndChannelAndExternalContactIdAndCreatedAtAfterOrderByCreatedAtDesc(
+                eq(owner), eq(Channel.INSTAGRAM), eq("ig-cust-a"), any(LocalDateTime.class)))
+                .thenReturn(Optional.empty());
+        when(leadRepository.findFirstByUserAndChannelAndExternalContactIdAndCreatedAtAfterOrderByCreatedAtDesc(
+                eq(owner), eq(Channel.INSTAGRAM), eq("ig-cust-b"), any(LocalDateTime.class)))
+                .thenReturn(Optional.empty());
+        when(metaIntegrationService.fetchInstagramUserDisplayName("ig-cust-a", "ig-token-1"))
+                .thenReturn("Priya Sharma (@priya_designs)");
+        when(metaIntegrationService.fetchInstagramUserDisplayName("ig-cust-b", "ig-token-1"))
+                .thenReturn(null);
+        when(leadRepository.save(any(Lead.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        InstagramLeadDto.Entry entry = new InstagramLeadDto.Entry();
+        entry.setId("ig-owner-1");
+        entry.setMessaging(List.of(
+                igMessaging("ig-cust-a", "ig-owner-1", "mid.name1", false, "Hi!"),
+                igMessaging("ig-cust-b", "ig-owner-1", "mid.fail1", false, "Hello!")
+        ));
+        InstagramLeadDto dto = new InstagramLeadDto();
+        dto.setObject("instagram");
+        dto.setEntry(List.of(entry));
+
+        leadService.saveInstagramLead(dto);
+
+        ArgumentCaptor<Lead> leadCaptor = ArgumentCaptor.forClass(Lead.class);
+        verify(leadRepository, times(2)).save(leadCaptor.capture());
+        List<Lead> leads = leadCaptor.getAllValues();
+        assertThat(leads.get(0).getName()).isEqualTo("Priya Sharma (@priya_designs)");
+        assertThat(leads.get(1).getName()).isEqualTo("Instagram User");
+    }
+
+    @Test
+    void instagramWebhook_existingLeadWithFallbackOrRealName() {
+        User owner = new User();
+        owner.setUsername("igbiz");
+        owner.setInstagramId("ig-owner-1");
+        owner.setInstagramAccessToken("ig-token-1");
+
+        Lead fallbackLead = new Lead();
+        fallbackLead.setId(1L);
+        fallbackLead.setName("Instagram User");
+        fallbackLead.setUser(owner);
+        fallbackLead.setChannel(Channel.INSTAGRAM);
+        fallbackLead.setExternalContactId("ig-fallback");
+
+        Lead namedLead = new Lead();
+        namedLead.setId(2L);
+        namedLead.setName("Rahul Verma (@rahulv)");
+        namedLead.setUser(owner);
+        namedLead.setChannel(Channel.INSTAGRAM);
+        namedLead.setExternalContactId("ig-named");
+
+        when(userRepository.findByInstagramId("ig-owner-1")).thenReturn(owner);
+        when(messageRepository.existsByExternalMessageId("mid.up1")).thenReturn(false);
+        when(messageRepository.existsByExternalMessageId("mid.keep1")).thenReturn(false);
+        when(leadRepository.findFirstByUserAndChannelAndExternalContactIdAndCreatedAtAfterOrderByCreatedAtDesc(
+                eq(owner), eq(Channel.INSTAGRAM), eq("ig-fallback"), any(LocalDateTime.class)))
+                .thenReturn(Optional.of(fallbackLead));
+        when(leadRepository.findFirstByUserAndChannelAndExternalContactIdAndCreatedAtAfterOrderByCreatedAtDesc(
+                eq(owner), eq(Channel.INSTAGRAM), eq("ig-named"), any(LocalDateTime.class)))
+                .thenReturn(Optional.of(namedLead));
+        when(metaIntegrationService.fetchInstagramUserDisplayName("ig-fallback", "ig-token-1"))
+                .thenReturn("@new_handle");
+        when(leadRepository.save(any(Lead.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        InstagramLeadDto.Entry entry = new InstagramLeadDto.Entry();
+        entry.setId("ig-owner-1");
+        entry.setMessaging(List.of(
+                igMessaging("ig-fallback", "ig-owner-1", "mid.up1", false, "Following up"),
+                igMessaging("ig-named", "ig-owner-1", "mid.keep1", false, "Thanks!")
+        ));
+        InstagramLeadDto dto = new InstagramLeadDto();
+        dto.setObject("instagram");
+        dto.setEntry(List.of(entry));
+
+        leadService.saveInstagramLead(dto);
+
+        assertThat(fallbackLead.getName()).isEqualTo("@new_handle");
+        assertThat(namedLead.getName()).isEqualTo("Rahul Verma (@rahulv)");
+        verify(metaIntegrationService, times(1)).fetchInstagramUserDisplayName("ig-fallback", "ig-token-1");
+        verify(metaIntegrationService, never()).fetchInstagramUserDisplayName("ig-named", "ig-token-1");
     }
 
     private WhatsAppLeadDto.Message waMessage(String id, String from, String to, String body) {

@@ -39,8 +39,10 @@ public class LeadService {
     private final LeadRepository leadRepository;
     private final UserRepository userRepository;
     private final MessageRepository messageRepository;
+    private final MetaIntegrationService metaIntegrationService;
 
     private static final String OWNER_NOT_FOUND = "Form rejected: Business owner '{}' not found.";
+    private static final String INSTAGRAM_FALLBACK_NAME = "Instagram User";
 
     public void updateStatus(Long id, Status status, String loggedInUserName) {
         Lead lead = leadRepository.findById(id)
@@ -279,14 +281,34 @@ public class LeadService {
         Lead lead;
         if (existingLeadOpt.isPresent()) {
             lead = existingLeadOpt.get();
+            if (channel == Channel.INSTAGRAM && needsInstagramDisplayName(lead.getName())) {
+                String displayName = metaIntegrationService.fetchInstagramUserDisplayName(
+                        externalContactId, businessOwner.getInstagramAccessToken());
+                if (displayName != null && !displayName.isBlank()) {
+                    lead.setName(truncateLeadName(displayName));
+                } else if (lead.getName() == null || lead.getName().isBlank()) {
+                    lead.setName(INSTAGRAM_FALLBACK_NAME);
+                }
+            }
             lead.setBiggestChallenge(messageBody);
             lead.setLastMessageAt(now);
             lead.setStatus(Status.NEW);
             lead = leadRepository.save(lead);
             log.info("Updated existing lead ID: {} via {}", lead.getId(), businessChannel);
         } else {
+            String resolvedName = fallbackName;
+            if (channel == Channel.INSTAGRAM) {
+                String displayName = metaIntegrationService.fetchInstagramUserDisplayName(
+                        externalContactId, businessOwner.getInstagramAccessToken());
+                if (displayName != null && !displayName.isBlank()) {
+                    resolvedName = truncateLeadName(displayName);
+                } else {
+                    resolvedName = INSTAGRAM_FALLBACK_NAME;
+                }
+            }
+
             Lead newLead = new Lead();
-            newLead.setName(fallbackName);
+            newLead.setName(resolvedName);
             newLead.setPhoneNumber(externalContactId);
             newLead.setEmail("N/A");
             newLead.setBusinessName(businessChannel);
@@ -350,6 +372,15 @@ public class LeadService {
             return contactNamesByWaId.keySet().iterator().next();
         }
         return null;
+    }
+
+    private boolean needsInstagramDisplayName(String name) {
+        return name == null || name.isBlank() || INSTAGRAM_FALLBACK_NAME.equals(name);
+    }
+
+    private String truncateLeadName(String name) {
+        String trimmed = name.trim();
+        return trimmed.length() > 150 ? trimmed.substring(0, 150) : trimmed;
     }
 
     private boolean isDuplicate(String rawExternalId, Set<String> seenIds) {
