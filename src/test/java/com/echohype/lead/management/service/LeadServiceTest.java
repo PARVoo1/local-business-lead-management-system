@@ -1,5 +1,9 @@
 package com.echohype.lead.management.service;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.echohype.lead.management.dto.InstagramLeadDto;
 import com.echohype.lead.management.dto.WebsiteLeadDto;
 import com.echohype.lead.management.dto.WhatsAppLeadDto;
@@ -19,6 +23,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -174,6 +179,77 @@ class LeadServiceTest {
         assertThat(savedMsg.getExternalMessageId()).isEqualTo("wamid.echo1");
         assertThat(savedMsg.getContent()).isEqualTo("Calling you shortly");
         assertThat(existing.getLastMessageAt()).isNotNull();
+    }
+
+    @Test
+    void whatsappStatusWebhook_failedStatusWithErrors_logsInfoAndErrorWithoutSavingLead() {
+        Logger logger = (Logger) LoggerFactory.getLogger(LeadService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            WhatsAppLeadDto.ErrorData errorData = new WhatsAppLeadDto.ErrorData();
+            errorData.setDetails("Message failed to send because more than 24 hours have passed");
+
+            WhatsAppLeadDto.StatusError statusError = new WhatsAppLeadDto.StatusError();
+            statusError.setCode(131047);
+            statusError.setTitle("Re-engagement message");
+            statusError.setMessage("Re-engagement message");
+            statusError.setErrorData(errorData);
+
+            WhatsAppLeadDto.MessageStatus failedStatus = new WhatsAppLeadDto.MessageStatus();
+            failedStatus.setId("wamid.failed1");
+            failedStatus.setRecipientId("919876543210");
+            failedStatus.setStatus("failed");
+            failedStatus.setErrors(List.of(statusError));
+
+            WhatsAppLeadDto.Metadata metadata = new WhatsAppLeadDto.Metadata();
+            metadata.setPhoneNumberId("pn-123");
+
+            WhatsAppLeadDto.Value value = new WhatsAppLeadDto.Value();
+            value.setMetadata(metadata);
+            value.setStatuses(List.of(failedStatus));
+
+            WhatsAppLeadDto.Change change = new WhatsAppLeadDto.Change();
+            change.setField("messages");
+            change.setValue(value);
+
+            WhatsAppLeadDto.Entry entry = new WhatsAppLeadDto.Entry();
+            entry.setId("waba-555");
+            entry.setChanges(List.of(change));
+
+            WhatsAppLeadDto dto = new WhatsAppLeadDto();
+            dto.setObject("whatsapp_business_account");
+            dto.setEntry(List.of(entry));
+
+            leadService.saveWhatsappLead(dto);
+
+            verify(leadRepository, never()).save(any());
+            verify(messageRepository, never()).save(any());
+
+            assertThat(appender.list).anySatisfy(event -> {
+                assertThat(event.getLevel()).isEqualTo(Level.INFO);
+                assertThat(event.getFormattedMessage())
+                        .contains("wabaId=waba-555")
+                        .contains("phoneNumberId=pn-123")
+                        .contains("messageId=wamid.failed1")
+                        .contains("recipientId=919876543210")
+                        .contains("status=failed");
+            });
+
+            assertThat(appender.list).anySatisfy(event -> {
+                assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+                assertThat(event.getFormattedMessage())
+                        .contains("code=131047")
+                        .contains("title=Re-engagement message")
+                        .contains("message=Re-engagement message")
+                        .contains("details=Message failed to send because more than 24 hours have passed");
+            });
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test

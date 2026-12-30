@@ -110,16 +110,29 @@ public class LeadService {
                 continue;
             }
             for (WhatsAppLeadDto.Change change : entry.getChanges()) {
-                if (change == null || change.getValue() == null || change.getValue().getMetadata() == null
-                        || change.getValue().getMetadata().getPhoneNumberId() == null) {
+                if (change == null || change.getValue() == null) {
                     continue;
                 }
 
                 WhatsAppLeadDto.Value value = change.getValue();
-                String receivingPhoneNumberId = value.getMetadata().getPhoneNumberId();
+                String receivingPhoneNumberId = (value.getMetadata() != null)
+                        ? value.getMetadata().getPhoneNumberId()
+                        : null;
+
+                if (value.getStatuses() != null && !value.getStatuses().isEmpty()) {
+                    logWhatsAppStatuses(entry.getId(), receivingPhoneNumberId, value.getStatuses());
+                }
+
+                if (receivingPhoneNumberId == null) {
+                    continue;
+                }
+
                 User businessOwner = userRepository.findByWhatsappNumberId(receivingPhoneNumberId);
                 if (businessOwner == null) {
-                    log.error("Form rejected: Business owner with WA ID '{}' not found.", receivingPhoneNumberId);
+                    if (value.getMessages() != null && !value.getMessages().isEmpty()
+                            || value.getMessageEchoes() != null && !value.getMessageEchoes().isEmpty()) {
+                        log.error("Form rejected: Business owner with WA ID '{}' not found.", receivingPhoneNumberId);
+                    }
                     continue;
                 }
 
@@ -359,6 +372,36 @@ public class LeadService {
                     leadRepository.save(lead);
                     log.info("Saved {} echo reply for lead ID: {}", channel, lead.getId());
                 });
+    }
+
+    private void logWhatsAppStatuses(
+            String wabaId,
+            String phoneNumberId,
+            List<WhatsAppLeadDto.MessageStatus> statuses) {
+        for (WhatsAppLeadDto.MessageStatus status : statuses) {
+            if (status == null) {
+                continue;
+            }
+            log.info("WhatsApp status update: wabaId={}, phoneNumberId={}, messageId={}, recipientId={}, status={}",
+                    wabaId, phoneNumberId, status.getId(), status.getRecipientId(), status.getStatus());
+
+            boolean isFailed = "failed".equalsIgnoreCase(status.getStatus());
+            List<WhatsAppLeadDto.StatusError> errors = status.getErrors();
+            if (errors != null && !errors.isEmpty()) {
+                for (WhatsAppLeadDto.StatusError error : errors) {
+                    if (error == null) {
+                        continue;
+                    }
+                    String details = (error.getErrorData() != null) ? error.getErrorData().getDetails() : null;
+                    log.error("WhatsApp delivery error: wabaId={}, phoneNumberId={}, messageId={}, recipientId={}, code={}, title={}, message={}, details={}",
+                            wabaId, phoneNumberId, status.getId(), status.getRecipientId(),
+                            error.getCode(), error.getTitle(), error.getMessage(), details);
+                }
+            } else if (isFailed) {
+                log.error("WhatsApp message failed without error details: wabaId={}, phoneNumberId={}, messageId={}, recipientId={}",
+                        wabaId, phoneNumberId, status.getId(), status.getRecipientId());
+            }
+        }
     }
 
     private String resolveWhatsAppContactId(WhatsAppLeadDto.Message msg, Map<String, String> contactNamesByWaId) {
