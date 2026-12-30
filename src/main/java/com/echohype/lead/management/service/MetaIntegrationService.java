@@ -137,17 +137,20 @@ public class MetaIntegrationService {
                 throw new IllegalStateException("Meta did not return an Instagram access token");
             }
 
-            user.setInstagramAccessToken(accessToken);
-
             String instagramId = fetchInstagramId(accessToken);
-            if (instagramId != null && !instagramId.isBlank()) {
-                user.setInstagramId(instagramId);
+            if (instagramId == null || instagramId.isBlank()) {
+                throw new IllegalStateException(
+                        "Meta token succeeded, but no assigned Instagram professional account was returned");
             }
 
+            user.setInstagramAccessToken(accessToken);
+            user.setInstagramId(instagramId);
+            subscribeToInstagram(instagramId, accessToken);
+
             userRepository.save(user);
-            log.info("Successfully connected Instagram for user: {}", username);
+            log.info("Successfully connected Instagram (ID: {}) for user: {}", instagramId, username);
             return buildStatusResponse(user);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | IllegalStateException e) {
             throw e;
         } catch (Exception e) {
             log.error("Failed to connect Instagram for user {}: {}", username, e.getMessage());
@@ -193,11 +196,31 @@ public class MetaIntegrationService {
         }
     }
 
+    private void subscribeToInstagram(String instagramId, String accessToken) {
+        try {
+            String subscribeUrl = UriComponentsBuilder
+                    .fromUriString("https://graph.facebook.com/{version}/{igId}/subscribed_apps")
+                    .queryParam("subscribed_fields", "messages,messaging_postbacks,messaging_referral,message_edit")
+                    .buildAndExpand(apiVersion, instagramId)
+                    .toUriString();
+            String resp = restClient.post()
+                    .uri(subscribeUrl)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                    .retrieve()
+                    .body(String.class);
+            log.info("Subscribed CRM app to Instagram account {}: {}", instagramId, resp);
+        } catch (Exception e) {
+            log.error("Error subscribing to Instagram account {}: {}", instagramId, e.getMessage());
+        }
+    }
+
     private String fetchInstagramId(String accessToken) {
         try {
+            // Unified Login uses Business Integration System User tokens:
+            // /me returns the system user, so fetch accounts via /me/assigned_instagram_accounts
             String url = UriComponentsBuilder
-                    .fromUriString("https://graph.facebook.com/{version}/me/accounts")
-                    .queryParam("fields", "instagram_business_account")
+                    .fromUriString("https://graph.facebook.com/{version}/me/assigned_instagram_accounts")
+                    .queryParam("fields", "id,username")
                     .buildAndExpand(apiVersion)
                     .toUriString();
             String body = restClient.get()
@@ -205,18 +228,17 @@ public class MetaIntegrationService {
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
                     .retrieve()
                     .body(String.class);
-            JsonNode dataArray = objectMapper.readTree(body).path("data");
+            log.info("Meta assigned_instagram_accounts response: {}", body);
 
-            if (dataArray.isArray()) {
-                for (JsonNode page : dataArray) {
-                    JsonNode igAccount = page.path("instagram_business_account");
-                    if (!igAccount.isMissingNode() && igAccount.has("id")) {
-                        return igAccount.path("id").asText();
-                    }
+            JsonNode dataArray = objectMapper.readTree(body).path("data");
+            if (dataArray.isArray() && !dataArray.isEmpty()) {
+                JsonNode first = dataArray.get(0);
+                if (first.hasNonNull("id")) {
+                    return first.path("id").asText();
                 }
             }
         } catch (Exception e) {
-            log.error("Error fetching IG ID: {}", e.getMessage());
+            log.error("Error fetching assigned Instagram accounts: {}", e.getMessage());
         }
         return null;
     }
