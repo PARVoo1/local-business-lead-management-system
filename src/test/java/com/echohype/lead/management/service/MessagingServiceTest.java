@@ -60,6 +60,7 @@ class MessagingServiceTest {
     @Test
     void whatsappTextReply_routesWithBearerHeaderAndUpdatesLeadStatus() {
         User owner = buildOwner("owner", "pn-111", "wa-secret-token", null, null);
+        owner.setWhatsappWabaId("waba-999");
         Lead lead = buildLead(1L, owner, Channel.WHATSAPP, "919999999999", Status.NEW);
 
         when(leadRepository.findById(1L)).thenReturn(Optional.of(lead));
@@ -73,6 +74,7 @@ class MessagingServiceTest {
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer wa-secret-token"))
                 .andExpect(jsonPath("$.messaging_product").value("whatsapp"))
+                .andExpect(jsonPath("$.messaging_account_id").value("waba-999"))
                 .andExpect(jsonPath("$.to").value("919999999999"))
                 .andExpect(jsonPath("$.type").value("text"))
                 .andExpect(jsonPath("$.text.body").value("Hi there!"))
@@ -94,6 +96,7 @@ class MessagingServiceTest {
     @Test
     void whatsappTemplateReply_sendsTemplatePayloadWithDefaultLanguage() {
         User owner = buildOwner("owner", "pn-111", "wa-secret-token", null, null);
+        owner.setWhatsappWabaId("waba-888");
         Lead lead = buildLead(2L, owner, Channel.WHATSAPP, "919999999999", Status.NEW);
 
         when(leadRepository.findById(2L)).thenReturn(Optional.of(lead));
@@ -101,6 +104,7 @@ class MessagingServiceTest {
 
         mockServer.expect(requestTo("https://graph.facebook.com/v27.0/pn-111/messages"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.messaging_account_id").value("waba-888"))
                 .andExpect(jsonPath("$.type").value("template"))
                 .andExpect(jsonPath("$.template.name").value("welcome_followup"))
                 .andExpect(jsonPath("$.template.language.code").value("en_US"))
@@ -112,6 +116,28 @@ class MessagingServiceTest {
 
         assertThat(res.getExternalMessageId()).isEqualTo("wamid.tpl1");
         assertThat(res.getContent()).isEqualTo("[Template: welcome_followup]");
+        mockServer.verify();
+    }
+
+    @Test
+    void whatsappTextReply_omitsMessagingAccountIdWhenWabaIdBlank() {
+        User owner = buildOwner("owner", "pn-111", "wa-secret-token", null, null);
+        owner.setWhatsappWabaId("   ");
+        Lead lead = buildLead(11L, owner, Channel.WHATSAPP, "919999999999", Status.NEW);
+
+        when(leadRepository.findById(11L)).thenReturn(Optional.of(lead));
+        when(messageRepository.save(any(Message.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        mockServer.expect(requestTo("https://graph.facebook.com/v27.0/pn-111/messages"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.messaging_account_id").doesNotExist())
+                .andRespond(withSuccess("{\"messages\":[{\"id\":\"wamid.out2\"}]}", MediaType.APPLICATION_JSON));
+
+        ReplyRequestDto req = new ReplyRequestDto();
+        req.setText("Hello!");
+        MessageResponseDto res = messagingService.replyToLead(11L, req, "owner");
+
+        assertThat(res.getExternalMessageId()).isEqualTo("wamid.out2");
         mockServer.verify();
     }
 

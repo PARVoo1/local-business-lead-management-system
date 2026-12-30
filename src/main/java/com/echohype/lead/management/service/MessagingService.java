@@ -27,6 +27,7 @@ import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -82,34 +83,35 @@ public class MessagingService {
                     .buildAndExpand(apiVersion, owner.getWhatsappNumberId())
                     .toUriString();
 
-            Map<String, Object> payload;
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("messaging_product", "whatsapp");
+            payload.put("to", lead.getExternalContactId());
             if (isTemplate) {
                 String templateName = request.getTemplateName().trim();
                 String languageCode = hasText(request.getLanguageCode())
                         ? request.getLanguageCode().trim()
                         : "en_US";
-                payload = Map.of(
-                        "messaging_product", "whatsapp",
-                        "to", lead.getExternalContactId(),
-                        "type", "template",
-                        "template", Map.of(
-                                "name", templateName,
-                                "language", Map.of("code", languageCode)
-                        )
-                );
+                payload.put("type", "template");
+                payload.put("template", Map.of(
+                        "name", templateName,
+                        "language", Map.of("code", languageCode)
+                ));
                 storedContent = hasText(request.getText())
                         ? request.getText().trim()
                         : "[Template: " + templateName + "]";
             } else {
                 String text = request.getText().trim();
-                payload = Map.of(
-                        "messaging_product", "whatsapp",
-                        "to", lead.getExternalContactId(),
-                        "type", "text",
-                        "text", Map.of("body", text)
-                );
+                payload.put("type", "text");
+                payload.put("text", Map.of("body", text));
                 storedContent = text;
             }
+
+            String wabaId = hasText(owner.getWhatsappWabaId()) ? owner.getWhatsappWabaId().trim() : null;
+            if (wabaId != null) {
+                payload.put("messaging_account_id", wabaId);
+            }
+            log.info("Sending WhatsApp message via phoneNumberId={}, messaging_account_id={}",
+                    owner.getWhatsappNumberId(), wabaId != null ? wabaId : "<not set>");
 
             String responseBody = sendGraphPost(url, owner.getWhatsappAccessToken(), payload);
             externalMessageId = extractWhatsAppMessageId(responseBody);
